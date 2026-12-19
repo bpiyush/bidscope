@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Unlock · BidScope</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at top,#183766,#0b1831 70%);color:#142849;font:15px/1.55 system-ui,sans-serif;padding:20px}
+form{width:min(410px,100%);padding:clamp(24px,6vw,40px);border-radius:20px;background:white;box-shadow:0 24px 80px #040e2055}
+header{display:flex;align-items:center;gap:10px;font-weight:700;font-size:21px;letter-spacing:-.8px}
+svg{color:#2455de}
+h1{margin:32px 0 6px;font-size:26px;letter-spacing:-1px}
+p{color:#526684;margin:0 0 24px}
+label{font-weight:600;font-size:14px}
+input,button{width:100%;font:inherit;font-size:16px;border-radius:9px;padding:12px 14px}
+input{display:block;margin:6px 0 16px;border:1px solid #bbc9df}
+input:focus{outline:3px solid #dae6ff;border-color:#2455de}
+button{background:#2353da;color:white;border:0;cursor:pointer;font-weight:600}
+button:disabled{opacity:.65}
+output{display:block;color:#ad2929;font-size:14px;margin-top:12px}
+small{display:block;color:#526684;margin-top:18px;font-size:13px}
+</style>
+<form>
+<header><svg width="34" height="34" viewBox="0 0 32 32" fill="none" stroke="currentColor"><path d="M2 10 16 3l14 7-14 7z" fill="currentColor"/><path d="m2 16 14 7 14-7M2 22l14 7 14-7" stroke-width="3"/></svg>BidScope</header>
+<h1>Unlock your dashboard</h1>
+<p>Enter the shared codeword to view the tender bank.</p>
+<label>Codeword<input type="password" autocomplete="current-password" required spellcheck="false" autofocus></label>
+<button>Unlock dashboard</button>
+<output role="alert"></output>
+<small>The dashboard is decrypted in this browser. Reload the page to lock it.</small>
+</form>
+<script>
+(()=>{
+ const form=document.querySelector("form"),input=document.querySelector("input"),button=document.querySelector("button");
+ const encode=s=>new TextEncoder().encode(s),decode=b=>new TextDecoder().decode(b);
+ async function fetchBytes(file){
+  const res=await fetch(file,{cache:"no-store"});
+  if(!res.ok)throw Error("download");
+  return new Uint8Array(await res.arrayBuffer());
+ }
+ form.onsubmit=async e=>{
+  e.preventDefault();button.disabled=true;button.textContent="Unlocking…";
+  try{
+   const bank=await fetchBytes("bank.bin");
+   const material=await crypto.subtle.importKey("raw",encode(input.value),"PBKDF2",false,["deriveKey"]);
+   const key=await crypto.subtle.deriveKey({name:"PBKDF2",salt:bank.slice(0,16),iterations:600000,hash:"SHA-256"},material,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+   const decrypt=(buf,name)=>crypto.subtle.decrypt({name:"AES-GCM",iv:buf.slice(0,12),additionalData:encode(name)},key,buf.slice(12));
+   const {html,data,files}=JSON.parse(decode(await decrypt(bank.slice(16),"bank")));
+   input.value="";
+   const stateKey="bidscope.private.v1";
+   let state={},pending=0;
+   try{
+    const prev=localStorage.getItem(stateKey);
+    if(prev)state=JSON.parse(decode(await decrypt(Uint8Array.from(atob(prev),v=>v.charCodeAt(0)),stateKey)));
+   }catch{}
+   window.vaultStorage={getItem:k=>state[k]??null,setItem:async(k,v)=>{
+    state[k]=v;
+    const seq=++pending,iv=crypto.getRandomValues(new Uint8Array(12));
+    const bytes=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:encode(stateKey)},key,encode(JSON.stringify(state)));
+    if(seq===pending)localStorage.setItem(stateKey,btoa(Array.from([...iv,...new Uint8Array(bytes)],x=>String.fromCharCode(x)).join("")));
+   }};
+   window.snapshot=data;
+   document.open();
+   document.write(html);
+   document.close();
+   document.addEventListener("click",async e=>{
+    const a=e.target.closest("a");
+    if(!a||a.origin!==location.origin||!files[a.pathname])return;
+    e.preventDefault();
+    const tab=window.open("about:blank","_blank");
+    if(tab){tab.opener=null;tab.document.body.textContent="Opening document…"}
+    try{
+     const name=files[a.pathname],pdf=await decrypt(await fetchBytes(name),name);
+     const url=URL.createObjectURL(new Blob([pdf],{type:"application/pdf"}));
+     if(tab)tab.location.replace(url+a.hash);
+     else location.assign(url+a.hash);
+     setTimeout(()=>URL.revokeObjectURL(url),300000);
+    }catch{if(tab)tab.close();alert("Unable to load PDF. Please retry or open the GeM listing.")}
+   },true);
+  }catch(err){
+   form.querySelector("output").textContent=err.name==="OperationError"?"Unable to unlock. Check the codeword.":"Unable to load the dashboard. Reload and try again.";
+   button.disabled=false;button.textContent="Unlock dashboard";
+  }
+ };
+})();
+</script>
+</html>
