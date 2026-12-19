@@ -33,12 +33,22 @@ small{display:block;color:#526684;margin-top:18px;font-size:13px}
 </form>
 <script>
 (()=>{
+ if("serviceWorker" in navigator) navigator.serviceWorker.register("./offline.js").catch(()=>{});
  const form=document.querySelector("form"),input=document.querySelector("input"),button=document.querySelector("button");
  const encode=s=>new TextEncoder().encode(s),decode=b=>new TextDecoder().decode(b);
  async function fetchBytes(file){
   const res=await fetch(file,{cache:"no-store"});
   if(!res.ok)throw Error("download");
   return new Uint8Array(await res.arrayBuffer());
+ }
+ const cacheName="bidscope-documents-v1";
+ async function encryptedFile(name){
+  const cache=await caches.open(cacheName).catch(()=>null);
+  const stored=await cache?.match(name);
+  if(stored)return new Uint8Array(await stored.arrayBuffer());
+  const data=await fetchBytes(name);
+  if(cache)await cache.put(name,new Response(data)).catch(()=>{});
+  return data;
  }
  form.onsubmit=async e=>{
   e.preventDefault();button.disabled=true;button.textContent="Unlocking…";
@@ -65,19 +75,58 @@ small{display:block;color:#526684;margin-top:18px;font-size:13px}
    document.open();
    document.write(html);
    document.close();
+   const offline=document.createElement("button");
+   offline.id="offline";
+   offline.textContent="Save documents offline";
+   document.getElementById("stamp").after(offline);
+   offline.onclick=async()=>{
+    offline.disabled=true;
+    try{
+     const cache=await caches.open(cacheName);
+     const shell=await caches.open("bidscope-shell-v1");
+     await shell.put("bank.bin",new Response(bank));
+     const root=new URL("./",location.href);
+     if(!await shell.match(root)){
+       const res=await fetch(root);
+       if(!res.ok)throw Error();
+       await shell.put(root,res);
+     }
+     const ids=[...new Set(Object.values(files))],count=ids.length;
+     let done=0;
+     async function save(){
+      while(ids.length){
+       const name=ids.pop();
+       const buf=await encryptedFile(name);
+       await decrypt(buf,name);
+       if(!await cache.match(name))throw Error();
+       offline.textContent="Saving offline · "+(++done)+" / "+count;
+      }
+     }
+     await Promise.all([save(),save(),save()]);
+     offline.textContent="Documents saved offline · "+count+" unique files";
+    }catch{
+     offline.textContent="Offline save incomplete · Retry";
+    }finally{offline.disabled=false}
+   };
    document.addEventListener("click",async e=>{
     const a=e.target.closest("a");
     if(!a||a.origin!==location.origin||!files[a.pathname])return;
     e.preventDefault();
-    const tab=window.open("about:blank","_blank");
+    const isPDF=a.pathname.endsWith(".pdf");
+    const tab=isPDF && window.open("about:blank","_blank");
     if(tab){tab.opener=null;tab.document.body.textContent="Opening document…"}
     try{
-     const name=files[a.pathname],pdf=await decrypt(await fetchBytes(name),name);
-     const url=URL.createObjectURL(new Blob([pdf],{type:"application/pdf"}));
-     if(tab)tab.location.replace(url+a.hash);
+     const name=files[a.pathname],bytes=await decrypt(await encryptedFile(name),name);
+     const url=URL.createObjectURL(new Blob([bytes],{type:isPDF?"application/pdf":"application/octet-stream"}));
+     if(!isPDF){
+       const file=document.createElement("a");
+       file.href=url;
+       file.download="GeM-"+(document.querySelector("#detail .id")?.textContent||"attachment").replaceAll("/","-")+"-"+a.pathname.split("/").pop().slice(0,8)+"."+a.pathname.split(".").pop();
+       file.click();
+     }else if(tab)tab.location.replace(url+a.hash);
      else location.assign(url+a.hash);
      setTimeout(()=>URL.revokeObjectURL(url),300000);
-    }catch{if(tab)tab.close();alert("Unable to load PDF. Please retry or open the GeM listing.")}
+    }catch{if(tab)tab.close();alert("Unable to load document. Reconnect and retry.")}
    },true);
   }catch(err){
    form.querySelector("output").textContent=err.name==="OperationError"?"Unable to unlock. Check the codeword.":"Unable to load the dashboard. Reload and try again.";
